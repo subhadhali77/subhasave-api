@@ -1,13 +1,12 @@
-from fastapi import FastAPI, HTTPException, Request
+import os
+import time
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import yt_dlp
-import time
-import asyncio
 
-app = FastAPI(title="Subha Video Downloader API", version="1.0.0")
+app = FastAPI(title="SubhaSave HD API")
 
-# Allow requests from Blogger and custom domains
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -16,128 +15,119 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Simple in-memory concurrency limiter to protect Render Free Tier (512MB RAM)
-MAX_CONCURRENT_EXTRACTIONS = 4
-active_extractions = 0
-
-class VideoRequest(BaseModel):
+class ExtractRequest(BaseModel):
     url: str
+
+def format_duration(seconds):
+    if not seconds:
+        return "HD"
+    m, s = divmod(int(seconds), 60)
+    h, m = divmod(m, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}" if h > 0 else f"{m:02d}:{s:02d}"
 
 @app.get("/")
 def health_check():
-    return {
-        "status": "online",
-        "service": "Subha Universal Video Downloader API",
-        "active_jobs": active_extractions,
-        "timestamp": int(time.time())
-    }
+    return {"status": "online", "engine": "SubhaSave HD v2"}
 
-def extract_video_info(url: str):
+@app.post("/api/extract")
+def extract_video(req: ExtractRequest):
+    video_url = req.url.strip()
+    if not video_url.startswith("http"):
+        raise HTTPException(status_code=400, detail="Invalid URL")
+
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
-        "skip_download": True,
         "noplaylist": True,
-        "extract_flat": False,
         "geo_bypass": True,
         "nocheckcertificate": True,
-        "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    }
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=False)
-        if "entries" in info and info["entries"]:
-            info = info["entries"][0]
-
-        formats_out = []
-        seen_labels = set()
-
-        for f in info.get("formats", []):
-            direct_url = f.get("url")
-            if not direct_url or direct_url.startswith("m3u8") or ".m3u8" in direct_url:
-                continue
-
-            ext = f.get("ext", "mp4")
-            vcodec = f.get("vcodec", "none")
-            acodec = f.get("acodec", "none")
-            height = f.get("height")
-            filesize = f.get("filesize") or f.get("filesize_approx") or 0
-            size_mb = f"{round(filesize / (1024 * 1024), 1)} MB" if filesize > 0 else "HD Stream"
-
-            # Video with audio (Progressive MP4/WebM)
-            if vcodec != "none" and acodec != "none" and height:
-                label = f"{height}p ({ext.upper()})"
-                if label not in seen_labels:
-                    seen_labels.add(label)
-                    formats_out.append({
-                        "type": "video",
-                        "quality": f"{height}p",
-                        "ext": ext.upper(),
-                        "size": size_mb,
-                        "url": direct_url,
-                        "height": height
-                    })
-
-            # Audio only
-            elif vcodec == "none" and acodec != "none":
-                abr = int(f.get("abr") or 128)
-                label = f"Audio {abr}kbps ({ext.upper()})"
-                if label not in seen_labels and ext in ["m4a", "mp3", "webm", "ogg"]:
-                    seen_labels.add(label)
-                    formats_out.append({
-                        "type": "audio",
-                        "quality": f"{abr} kbps",
-                        "ext": "MP3/M4A" if ext == "m4a" else ext.upper(),
-                        "size": size_mb,
-                        "url": direct_url,
-                        "height": 0
-                    })
-
-        # Fallback if platform only exposes combined best url
-        if not formats_out and info.get("url"):
-            formats_out.append({
-                "type": "video",
-                "quality": "Best HD",
-                "ext": info.get("ext", "MP4").upper(),
-                "size": "Direct",
-                "url": info.get("url"),
-                "height": 720
-            })
-
-        # Sort videos highest resolution first, then audio
-        videos = sorted([x for x in formats_out if x["type"] == "video"], key=lambda x: x["height"], reverse=True)
-        audios = [x for x in formats_out if x["type"] == "audio"][:2]
-
-        return {
-            "title": info.get("title", "Downloaded Video"),
-            "thumbnail": info.get("thumbnail", ""),
-            "duration": info.get("duration_string") or "",
-            "platform": info.get("extractor_key", "Web"),
-            "formats": videos + audios
+        # YouTube IP block bypass using mobile client emulation
+        "extractor_args": {
+            "youtube": {
+                "player_client": ["android", "ios", "web"],
+                "skip": ["hls", "dash"]
+            }
+        },
+        "http_headers": {
+            "User-Agent": "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
         }
+    }
 
-@app.post("/api/extract")
-async def get_video_links(req: VideoRequest):
-    global active_extractions
-    clean_url = req.url.strip()
-    if not clean_url.startswith(("http://", "https://")):
-        raise HTTPException(status_code=400, detail="INVALID_URL")
+    # If cookies.txt exists in the repository, use it automatically
+    if os.path.exists("cookies.txt"):
+        ydl_opts["cookiefile"] = "cookies.txt"
 
-    if active_extractions >= MAX_CONCURRENT_EXTRACTIONS:
-        raise HTTPException(status_code=429, detail="SERVER_BUSY")
-
-    active_extractions += 1
     try:
-        loop = asyncio.get_event_loop()
-        data = await loop.run_in_executor(None, extract_video_info, clean_url)
-        if not data["formats"]:
-            raise HTTPException(status_code=422, detail="NO_FORMATS_FOUND")
-        return {"success": True, "data": data}
-    except HTTPException:
-        raise
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(video_url, download=False)
+            if not info:
+                raise HTTPException(status_code=404, detail="Video not found")
+
+            formats_out = []
+            seen_qualities = set()
+
+            # Collect combined video+audio formats
+            for f in info.get("formats", []):
+                vcodec = f.get("vcodec", "none")
+                acodec = f.get("acodec", "none")
+                url = f.get("url")
+                ext = f.get("ext", "mp4")
+                height = f.get("height")
+
+                if url and vcodec != "none" and acodec != "none" and ext == "mp4":
+                    q_label = f"{height}p" if height else "HD"
+                    if q_label not in seen_qualities:
+                        seen_qualities.add(q_label)
+                        size_bytes = f.get("filesize") or f.get("filesize_approx")
+                        size_str = f"{round(size_bytes / (1024 * 1024), 1)} MB" if size_bytes else "Fast"
+                        formats_out.append({
+                            "quality": q_label,
+                            "ext": "MP4",
+                            "type": "video",
+                            "size": size_str,
+                            "url": url
+                        })
+
+            # Fallback single direct URL if no combined formats listed
+            if not formats_out and info.get("url"):
+                formats_out.append({
+                    "quality": "HD",
+                    "ext": "MP4",
+                    "type": "video",
+                    "size": "Direct",
+                    "url": info.get("url")
+                })
+
+            # Collect best M4A/MP3 audio format
+            for f in reversed(info.get("formats", [])):
+                vcodec = f.get("vcodec", "none")
+                acodec = f.get("acodec", "none")
+                url = f.get("url")
+                if url and vcodec == "none" and acodec != "none":
+                    size_bytes = f.get("filesize") or f.get("filesize_approx")
+                    size_str = f"{round(size_bytes / (1024 * 1024), 1)} MB" if size_bytes else "Audio"
+                    formats_out.append({
+                        "quality": "128kbps",
+                        "ext": "M4A/MP3",
+                        "type": "audio",
+                        "size": size_str,
+                        "url": url
+                    })
+                    break
+
+            return {
+                "success": True,
+                "data": {
+                    "title": info.get("title", "Video"),
+                    "thumbnail": info.get("thumbnail", ""),
+                    "duration": format_duration(info.get("duration")),
+                    "platform": info.get("extractor_key", "Video"),
+                    "formats": formats_out
+                }
+            }
+
     except Exception as e:
-        err_msg = str(e).lower()
-        if "429" in err_msg or "rate" in err_msg or "sign in" in err_msg or "blocked" in err_msg:
-            raise HTTPException(status_code=429, detail="PLATFORM_RATE_LIMIT")
-        raise HTTPException(status_code=400, detail="EXTRACTION_FAILED")
-    finally:
-        active_extractions = max(0, active_extractions - 1)
+        err_msg = str(e)
+        if "429" in err_msg or "Too Many Requests" in err_msg:
+            raise HTTPException(status_code=429, detail="RATE_LIMITED")
+        raise HTTPException(status_code=400, detail=err_msg)
