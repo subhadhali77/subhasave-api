@@ -1,4 +1,5 @@
 import os
+import re
 import requests
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,9 +26,88 @@ def format_duration(seconds):
     h, m = divmod(m, 60)
     return f"{h:02d}:{m:02d}:{s:02d}" if h > 0 else f"{m:02d}:{s:02d}"
 
+def extract_youtube_id(url):
+    patterns = [
+        r"(?:v=|\/shorts\/|youtu\.be\/|\/embed\/)([0-9A-Za-z_-]{11})"
+    ]
+    for p in patterns:
+        match = re.search(p, url)
+        if match:
+            return match.group(1)
+    return None
+
+def try_cobalt_fallback(video_url):
+    # Public Cobalt API instances that bypass datacenter IP blocks
+    cobalt_nodes = [
+        "https://api.cobalt.tools/",
+        "https://cobalt-api.kwiatekmiki.com/",
+        "https://co.wuk.sh/"
+    ]
+    yt_id = extract_youtube_id(video_url)
+    thumb = f"https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg" if yt_id else ""
+
+    for node in cobalt_nodes:
+        try:
+            headers = {
+                "Accept": "application/json",
+                "Content-Type": "application/json"
+            }
+            # Request 720p MP4 stream
+            res_vid = requests.post(
+                node,
+                json={"url": video_url, "videoQuality": "720", "filenameStyle": "basic"},
+                headers=headers,
+                timeout=12
+            )
+            data_vid = res_vid.json()
+            vid_link = data_vid.get("url")
+
+            if vid_link:
+                formats = [{
+                    "quality": "720p HD",
+                    "ext": "MP4",
+                    "type": "video",
+                    "size": "Direct",
+                    "url": vid_link
+                }]
+
+                # Also try fetching MP3 audio link
+                try:
+                    res_aud = requests.post(
+                        node,
+                        json={"url": video_url, "downloadMode": "audio", "audioFormat": "mp3"},
+                        headers=headers,
+                        timeout=10
+                    )
+                    aud_link = res_aud.json().get("url")
+                    if aud_link:
+                        formats.append({
+                            "quality": "128kbps",
+                            "ext": "MP3",
+                            "type": "audio",
+                            "size": "Audio",
+                            "url": aud_link
+                        })
+                except Exception:
+                    pass
+
+                return {
+                    "success": True,
+                    "data": {
+                        "title": data_vid.get("filename", "YouTube HD Video").replace(".mp4", ""),
+                        "thumbnail": thumb,
+                        "duration": "HD",
+                        "platform": "YouTube",
+                        "formats": formats
+                    }
+                }
+        except Exception:
+            continue
+    return None
+
 @app.get("/")
 def health_check():
-    return {"status": "online", "engine": "SubhaSave HD v3"}
+    return {"status": "online", "engine": "SubhaSave HD v4"}
 
 @app.post("/api/extract")
 def extract_video(req: ExtractRequest):
@@ -35,18 +115,20 @@ def extract_video(req: ExtractRequest):
     if not video_url.startswith("http"):
         raise HTTPException(status_code=400, detail="Invalid URL")
 
+    is_youtube = "youtube.com" in video_url or "youtu.be" in video_url
+
+    # For YouTube, try Cobalt relay first so Render IP block is bypassed
+    if is_youtube:
+        cobalt_result = try_cobalt_fallback(video_url)
+        if cobalt_result:
+            return cobalt_result
+
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
         "geo_bypass": True,
         "nocheckcertificate": True,
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["tv", "web_safari", "mweb"],
-                "skip": ["hls", "dash"]
-            }
-        }
     }
 
     if os.path.exists("cookies.txt"):
