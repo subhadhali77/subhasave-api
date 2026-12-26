@@ -1,5 +1,4 @@
 import os
-import re
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -35,6 +34,7 @@ def extract_video(req: ExtractRequest):
     if not url.startswith("http"):
         raise HTTPException(status_code=400, detail="Invalid URL")
 
+    # Use ios and mweb clients WITHOUT datacenter IP-mismatched cookies
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
@@ -42,13 +42,10 @@ def extract_video(req: ExtractRequest):
         "geo_bypass": True,
         "extractor_args": {
             "youtube": {
-                "player_client": ["android", "web", "tv_embedded"]
+                "player_client": ["ios", "mweb", "tv_embedded"]
             }
         }
     }
-
-    if os.path.exists("cookies.txt"):
-        ydl_opts["cookiefile"] = "cookies.txt"
 
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -66,7 +63,6 @@ def extract_video(req: ExtractRequest):
                 if not f_url or "manifest" in f_url or ext == "mhtml":
                     continue
 
-                # Video with Audio (Progressive MP4)
                 if vcodec != "none" and acodec != "none" and height:
                     q_label = f"{height}p"
                     if q_label not in seen_qualities:
@@ -78,7 +74,6 @@ def extract_video(req: ExtractRequest):
                             "note": "Video + Audio (Direct)"
                         })
 
-                # Audio Only
                 elif vcodec == "none" and acodec != "none" and "audio" not in seen_qualities:
                     seen_qualities.add("audio")
                     formats_out.append({
@@ -89,7 +84,7 @@ def extract_video(req: ExtractRequest):
                     })
 
             if not formats_out:
-                raise Exception("No direct streams found for this link.")
+                raise Exception("No direct streams found.")
 
             return {
                 "title": info.get("title", "SubhaSave Video"),
