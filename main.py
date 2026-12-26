@@ -1,6 +1,7 @@
 import os
 import re
-import requests
+import json
+import urllib.request
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -27,17 +28,24 @@ def format_duration(seconds):
     return f"{h:02d}:{m:02d}:{s:02d}" if h > 0 else f"{m:02d}:{s:02d}"
 
 def extract_youtube_id(url):
-    patterns = [
-        r"(?:v=|\/shorts\/|youtu\.be\/|\/embed\/)([0-9A-Za-z_-]{11})"
-    ]
-    for p in patterns:
-        match = re.search(p, url)
-        if match:
-            return match.group(1)
-    return None
+    match = re.search(r"(?:v=|\/shorts\/|youtu\.be\/|\/embed\/)([0-9A-Za-z_-]{11})", url)
+    return match.group(1) if match else None
+
+def post_json_builtin(api_url, payload, timeout=12):
+    req = urllib.request.Request(
+        api_url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "User-Agent": "Mozilla/5.0"
+        },
+        method="POST"
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 
 def try_cobalt_fallback(video_url):
-    # Public Cobalt API instances that bypass datacenter IP blocks
     cobalt_nodes = [
         "https://api.cobalt.tools/",
         "https://cobalt-api.kwiatekmiki.com/",
@@ -48,18 +56,11 @@ def try_cobalt_fallback(video_url):
 
     for node in cobalt_nodes:
         try:
-            headers = {
-                "Accept": "application/json",
-                "Content-Type": "application/json"
-            }
-            # Request 720p MP4 stream
-            res_vid = requests.post(
+            data_vid = post_json_builtin(
                 node,
-                json={"url": video_url, "videoQuality": "720", "filenameStyle": "basic"},
-                headers=headers,
+                {"url": video_url, "videoQuality": "720", "filenameStyle": "basic"},
                 timeout=12
             )
-            data_vid = res_vid.json()
             vid_link = data_vid.get("url")
 
             if vid_link:
@@ -71,15 +72,13 @@ def try_cobalt_fallback(video_url):
                     "url": vid_link
                 }]
 
-                # Also try fetching MP3 audio link
                 try:
-                    res_aud = requests.post(
+                    data_aud = post_json_builtin(
                         node,
-                        json={"url": video_url, "downloadMode": "audio", "audioFormat": "mp3"},
-                        headers=headers,
+                        {"url": video_url, "downloadMode": "audio", "audioFormat": "mp3"},
                         timeout=10
                     )
-                    aud_link = res_aud.json().get("url")
+                    aud_link = data_aud.get("url")
                     if aud_link:
                         formats.append({
                             "quality": "128kbps",
@@ -107,7 +106,7 @@ def try_cobalt_fallback(video_url):
 
 @app.get("/")
 def health_check():
-    return {"status": "online", "engine": "SubhaSave HD v4"}
+    return {"status": "online", "engine": "SubhaSave HD v5"}
 
 @app.post("/api/extract")
 def extract_video(req: ExtractRequest):
@@ -117,7 +116,6 @@ def extract_video(req: ExtractRequest):
 
     is_youtube = "youtube.com" in video_url or "youtu.be" in video_url
 
-    # For YouTube, try Cobalt relay first so Render IP block is bypassed
     if is_youtube:
         cobalt_result = try_cobalt_fallback(video_url)
         if cobalt_result:
