@@ -1,5 +1,5 @@
 import os
-import time
+import requests
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -27,7 +27,7 @@ def format_duration(seconds):
 
 @app.get("/")
 def health_check():
-    return {"status": "online", "engine": "SubhaSave HD v2"}
+    return {"status": "online", "engine": "SubhaSave HD v3"}
 
 @app.post("/api/extract")
 def extract_video(req: ExtractRequest):
@@ -41,19 +41,14 @@ def extract_video(req: ExtractRequest):
         "noplaylist": True,
         "geo_bypass": True,
         "nocheckcertificate": True,
-        # YouTube IP block bypass using mobile client emulation
         "extractor_args": {
             "youtube": {
-                "player_client": ["android", "ios", "web"],
+                "player_client": ["tv", "web_safari", "mweb"],
                 "skip": ["hls", "dash"]
             }
-        },
-        "http_headers": {
-            "User-Agent": "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
         }
     }
 
-    # If cookies.txt exists in the repository, use it automatically
     if os.path.exists("cookies.txt"):
         ydl_opts["cookiefile"] = "cookies.txt"
 
@@ -66,7 +61,6 @@ def extract_video(req: ExtractRequest):
             formats_out = []
             seen_qualities = set()
 
-            # Collect combined video+audio formats
             for f in info.get("formats", []):
                 vcodec = f.get("vcodec", "none")
                 acodec = f.get("acodec", "none")
@@ -88,7 +82,6 @@ def extract_video(req: ExtractRequest):
                             "url": url
                         })
 
-            # Fallback single direct URL if no combined formats listed
             if not formats_out and info.get("url"):
                 formats_out.append({
                     "quality": "HD",
@@ -98,7 +91,6 @@ def extract_video(req: ExtractRequest):
                     "url": info.get("url")
                 })
 
-            # Collect best M4A/MP3 audio format
             for f in reversed(info.get("formats", [])):
                 vcodec = f.get("vcodec", "none")
                 acodec = f.get("acodec", "none")
